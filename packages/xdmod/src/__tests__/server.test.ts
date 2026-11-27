@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { createRequire } from "module";
+import { MAX_SERIES } from "@connectci/xdmod-charts";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../../package.json");
@@ -91,7 +92,7 @@ function getText(result: { content: any[] }): string {
 }
 
 // Import the server class (after mocks are in place)
-import type { ChartPayload } from "../chart-payload.js";
+import type { ChartPayload } from "@connectci/xdmod-charts";
 
 const { XDMoDMetricsServer } = await import("../index.js");
 
@@ -1294,6 +1295,19 @@ describe("XDMoDMetricsServer", () => {
         expect(result.structuredContent!.chart.has_more).toBe(true);
         expect(result.content[0].text).toContain("- C (3 data points)");
         expect(result.content[0].text).not.toContain("- D ");
+      });
+
+      test("a timeseries asked for 10 series gets MAX_SERIES, and others_count counts the rest", async () => {
+        // XDMoD sends the one series past the limit and folds the other 37 into Others.
+        const names = Array.from({ length: MAX_SERIES + 1 }, (_, i) => `S${i}`);
+        mockFetch.mockResolvedValueOnce(respond([...names.map((n) => trace(n)), trace("All 37 Others")]));
+        const result = await run({ limit: 10 });
+
+        expect(sentBody().get("limit")).toBe(String(MAX_SERIES + 1));
+        const chart = result.structuredContent!.chart;
+        expect(chart.series).toHaveLength(MAX_SERIES);
+        expect(chart.has_more).toBe(true);
+        expect(chart.others_count).toBe(38);
       });
 
       test("has_more is false when no extra series came back", async () => {

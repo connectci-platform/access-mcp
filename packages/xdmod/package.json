@@ -33,7 +33,8 @@
     "url": "https://github.com/necyberteam/access-mcp/issues"
   },
   "dependencies": {
-    "@access-mcp/shared": "^0.10.0"
+    "@access-mcp/shared": "^0.10.0",
+    "@connectci/xdmod-charts": "github:connectci-platform/xdmod-charts#v0.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

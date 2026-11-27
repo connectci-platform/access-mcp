@@ -10,8 +10,8 @@ import {
   partialPeriodNote,
   periodStarts,
   plainDescription,
-  type ChartDataParams,
 } from "../chart-payload.js";
+import type { ChartDataParams } from "../chart-input.js";
 
 const ms = (date: string) => Date.parse(`${date}T05:00:00Z`);
 
@@ -496,6 +496,40 @@ describe("aggregates and the latest data day", () => {
 
   it("gives no aggregate note for a timeseries", () => {
     expect(aggregateDataNote(build({ latestDataDay: "2026-10-01" }))).toBeUndefined();
+  });
+});
+
+describe("a payload carries the unit, time basis, instance and warnings", () => {
+  it("a total_cpu_hours chart by resource with an incomplete last period", () => {
+    const p = build({
+      params: { statistic: "total_cpu_hours" },
+      chartInfo: {
+        hc_jsonstore: {
+          data: [{ name: "Anvil", x: [ms("2026-09-01"), ms("2026-11-01")], y: [5, 7] }],
+        },
+      },
+    });
+    expect(p.measure.unit).toBe("core-hours");
+    expect(p.time_basis).toEqual({ zone: "America/New_York" });
+    expect(p.instance).toEqual({ name: "ACCESS XDMoD", url: "https://xdmod.access-ci.org" });
+    expect(p.warnings!.map((w) => w.code)).toEqual(["waiting-not-counted", "not-comparable-across-resources"]);
+    for (const w of p.warnings!) expect(w.text.length).toBeGreaterThan(0);
+  });
+
+  it("emits an empty warnings list when none applies, and no unit for an unlisted statistic", () => {
+    const p = build({ params: { statistic: "made_up_count" }, today: "2027-01-01" });
+    expect(p.warnings).toEqual([]);
+    expect(p.measure.unit).toBeUndefined();
+  });
+
+  it("warns that an average is a mean of jobs", () => {
+    const p = build({ params: { statistic: "avg_waitduration_hours", group_by: "queue" }, today: "2027-01-01" });
+    expect(p.warnings!.map((w) => w.code)).toEqual(["mean-of-jobs"]);
+  });
+
+  it("does not warn about waiting jobs outside the Jobs realm", () => {
+    const p = build({ params: { realm: "Allocations", statistic: "used_su", group_by: "person" } });
+    expect(p.warnings).toEqual([]);
   });
 });
 

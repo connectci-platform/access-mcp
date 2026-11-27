@@ -10,6 +10,7 @@ import {
   type ToolWithAccess,
 } from "@access-mcp/shared";
 import { createRequire } from "module";
+import { MAX_SERIES, type ChartPayload } from "@connectci/xdmod-charts";
 import {
   aggregateDataNote,
   buildChartPayload,
@@ -18,12 +19,14 @@ import {
   partialPeriodNote,
   effectiveUnit,
   ORDERED_DIMENSIONS,
+} from "./chart-payload.js";
+import {
+  isGapConnector,
   timeseriesPoints,
   type ChartDataParams,
   type ChartInfo,
-  type ChartPayload,
   type ResourceDays,
-} from "./chart-payload.js";
+} from "./chart-input.js";
 
 export { timeseriesPoints };
 const require = createRequire(import.meta.url);
@@ -426,8 +429,6 @@ function matchItems(
 
 const MATCH_RANK: Record<MatchKind, number> = { exact: 0, word: 1, substring: 2 };
 
-const isGapConnector = (name: string) => name.toLowerCase().includes("gap connector");
-
 /** The answer when a filter value names nothing XDMoD has. */
 function noMatchText(
   realm: string,
@@ -781,7 +782,7 @@ export class XDMoDMetricsServer extends BaseAccessServer {
             },
             limit: {
               type: "number",
-              description: "Maximum number of data series to return (default: 10)",
+              description: `Maximum number of data series to return (default: 10). A timeseries returns at most ${MAX_SERIES}, one per chart color.`,
               default: 10,
             },
             offset: {
@@ -1015,22 +1016,26 @@ export class XDMoDMetricsServer extends BaseAccessServer {
     // console.log(`[XDMoD] Tool called: ${name}`, args);
 
     switch (name) {
-      case "get_chart_data":
+      case "get_chart_data": {
+        const datasetType = (args.dataset_type as string) || "timeseries";
+        const limit = (args.limit as number) || 10;
         return await this.getChartData({
           realm: args.realm as string,
           group_by: args.group_by as string,
           statistic: args.statistic as string,
           start_date: args.start_date as string,
           end_date: args.end_date as string,
-          dataset_type: (args.dataset_type as string) || "timeseries",
+          dataset_type: datasetType,
           display_type: (args.display_type as string) || "line",
           combine_type: (args.combine_type as string) || "side",
-          limit: (args.limit as number) || 10,
+          // A chart has one colour per series, so a timeseries stops at the palette's size.
+          limit: datasetType === "timeseries" ? Math.min(limit, MAX_SERIES) : limit,
           offset: (args.offset as number) || 0,
           log_scale: (args.log_scale as string) || "n",
           aggregation_unit: args.aggregation_unit as string | undefined,
           filters: args.filters as Record<string, string | string[]> | undefined,
         });
+      }
 
       case "get_chart_image":
         return await this.getChartImage({
