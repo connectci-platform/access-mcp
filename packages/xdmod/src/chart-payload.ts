@@ -1,94 +1,16 @@
-export type Unit = "Day" | "Month" | "Quarter" | "Year";
-export type MeasureKind = "total" | "average";
-export type DataEndSource = "resource" | "series";
+import {
+  measureKind,
+  STATISTICS,
+  type BuilderInput,
+  type ChartPayload,
+  type DataEndSource,
+  type MeasureKind,
+  type Unit,
+  type Warning,
+} from "@connectci/xdmod-charts";
+import { toBuilderInput, type ResourceDays } from "./chart-input.js";
 
-/** Each resource's last day with data, from a probe of the days since `since`. */
-export interface ResourceDays {
-  since: string;
-  days: Record<string, string>;
-}
-
-export interface ChartDataParams {
-  realm: string;
-  group_by: string;
-  statistic: string;
-  start_date: string;
-  end_date: string;
-  dataset_type: string;
-  display_type?: string;
-  combine_type?: string;
-  limit?: number;
-  offset?: number;
-  log_scale?: string;
-  aggregation_unit?: string;
-  filters?: Record<string, string | string[]>;
-}
-
-export interface ChartInfo {
-  description?: string;
-  chart_title?: string;
-  group_description?: string;
-  hc_jsonstore?: { data?: { name?: string; x?: unknown[]; y?: unknown[] }[] };
-  [key: string]: unknown;
-}
-
-export interface ChartPayload {
-  version: 1;
-  realm: string;
-  statistic: string;
-  group_by: string;
-  dataset_type: string;
-  unit?: Unit;
-  requested: { start: string; end: string };
-  counted: { start: string; end: string };
-  last_period_incomplete: boolean;
-  measure: { label: string; description: string; kind: MeasureKind; missing: "zero" | "gap" };
-  dimension: { name: string; ordered: boolean };
-  /** What the chart was filtered to, one note per filter value; empty when unfiltered. */
-  filters: { notes: string[] };
-  /**
-   * A series' data_through is set only when its values stop before the chart's:
-   * the start of its last period with a value ("period"), or a last day ("day").
-   * data_through_source says what is known: "resource" when XDMoD has no data
-   * from that resource after it, "series" when only this series has nothing
-   * recorded after it and why is unknown.
-   */
-  series?: {
-    name: string;
-    points: { start: string; value: number | null }[];
-    data_through?: string;
-    data_through_precision?: "day" | "period";
-    data_through_source?: DataEndSource;
-  }[];
-  /** A category's data_through is its resource's last day with data, set only when before the chart's end. */
-  categories?: {
-    name: string;
-    value: number | null;
-    data_through?: string;
-    data_through_source?: DataEndSource;
-  }[];
-  /** How many top-ranked series or categories XDMoD skipped before these; 0 when none. */
-  offset: number;
-  /**
-   * Where XDMoD's data stops, or null. A timeseries gives the start of the last
-   * period with any value, sharpened to a day by the realm's latest data day
-   * when that day falls inside the period. An aggregate gives the realm's
-   * latest data day when it is before the requested end.
-   */
-  data_through: string | null;
-  /** "day" when data_through is a real last day; "period" when it is a period start. */
-  data_through_precision: "day" | "period" | null;
-  /** How many series or categories XDMoD left out past the limit, when it says; 0 when none. */
-  others_count: number | null;
-  /** The last period with data may hold only part of its data, because later periods are empty. */
-  last_data_period_partial: boolean;
-  has_more: boolean;
-  ranked_by: "value";
-  /** Null when the public portal can't open this chart, as with filters. */
-  link: string | null;
-  source: "XDMoD";
-  retrieved: string;
-}
+export { measureKind };
 
 export const ORDERED_DIMENSIONS: ReadonlySet<string> = new Set([
   "jobsize",
@@ -97,89 +19,6 @@ export const ORDERED_DIMENSIONS: ReadonlySet<string> = new Set([
   "nodecount",
   "gpu_count",
 ]);
-
-/**
- * Measures XDMoD sums whose ids don't say so, checked against each one's
- * XDMoD definition ("The total ..."). An empty period of these is 0.
- */
-const TOTAL_MEASURES: ReadonlySet<string> = new Set([
-  // Allocations
-  "used_su",
-  "used_ace",
-  "allocated_nu",
-  "allocated_raw_su",
-  "allocated_su",
-  "allocated_ace",
-  // Cloud
-  "cloud_num_sessions_ended",
-  "cloud_num_sessions_started",
-  "cloud_num_sessions_running",
-  "cloud_wall_time",
-  "cloud_core_time",
-  // SUPREMM
-  "wall_time",
-  "wait_time",
-  "gpu_time",
-  "requested_wall_time",
-  "cpu_time_user",
-  "cpu_time_system",
-  "cpu_time_idle",
-  // ResourceSpecifications
-  "allocated_cpu_core_hours",
-  "allocated_gpu_hours",
-  "allocated_cpu_node_hours",
-  "allocated_gpu_node_hours",
-  "ace_total",
-  "ace_allocated",
-]);
-
-/**
- * Measures named total_ that XDMoD defines as a per-day average ("The average
- * number of CPU cores available per day"), so an empty period is unknown.
- */
-const AVERAGE_MEASURES: ReadonlySet<string> = new Set([
-  "total_avg_number_of_cpu_cores",
-  "total_avg_number_of_gpus",
-  "total_avg_number_of_cpu_nodes",
-  "total_avg_number_of_gpu_nodes",
-  "allocated_avg_number_of_cpu_cores",
-  "allocated_avg_number_of_gpus",
-  "allocated_avg_number_of_cpu_nodes",
-  "allocated_avg_number_of_gpu_nodes",
-]);
-
-export function measureKind(statistic: string): MeasureKind {
-  if (AVERAGE_MEASURES.has(statistic)) return "average";
-  if (TOTAL_MEASURES.has(statistic)) return "total";
-  if (statistic.startsWith("total_") || statistic.endsWith("_count")) return "total";
-  return "average";
-}
-
-/**
- * Pairs a timeseries trace's period starts with its values, dropping gaps.
- * XDMoD sends each start as epoch milliseconds at local midnight on the
- * US East Coast, so the UTC date is the period's calendar date.
- */
-export function timeseriesPoints(series: {
-  x?: unknown[];
-  y?: unknown[];
-}): { start: string; value: number }[] {
-  const xs = series.x ?? [];
-  const ys = series.y ?? [];
-  const points: { start: string; value: number }[] = [];
-  for (let i = 0; i < ys.length; i++) {
-    const value = ys[i];
-    if (typeof value !== "number") continue;
-    points.push({ start: xToDate(xs[i], i), value });
-  }
-  return points;
-}
-
-function xToDate(x: unknown, i: number): string {
-  return typeof x === "number"
-    ? new Date(x).toISOString().slice(0, 10)
-    : String(x ?? `period ${i + 1}`);
-}
 
 function parseDate(s: string): { y: number; m: number; d: number } {
   const [y, m, d] = s.slice(0, 10).split("-").map(Number);
@@ -355,10 +194,11 @@ export function earlyEndNote(payload: ChartPayload): string | undefined {
 
 /** The line that keeps a page of results past the first from reading as the first. */
 export function offsetNote(payload: ChartPayload, shown: number): string | undefined {
-  if (payload.offset <= 0 || shown === 0) return undefined;
-  const first = payload.offset + 1;
-  const last = payload.offset + shown;
-  const n = payload.offset;
+  const offset = payload.offset ?? 0;
+  if (offset <= 0 || shown === 0) return undefined;
+  const first = offset + 1;
+  const last = offset + shown;
+  const n = offset;
   // XDMoD pages an ordered dimension in bucket order, not by value.
   return payload.dimension.ordered
     ? `These are buckets ${first} to ${last} in XDMoD's order: the first ${n} ` +
@@ -372,102 +212,112 @@ function stripRank(name: string): string {
   return name.replace(/^\d+\.\s+/, "");
 }
 
-export function buildChartPayload(input: {
-  params: ChartDataParams;
-  chartInfo: ChartInfo;
-  matchNotes: string[];
-  label: string;
-  today: string;
-  hasMore: boolean;
-  /** Series or categories left out past the limit; null when XDMoD didn't say. */
-  othersCount?: number | null;
-  dimensionOrder?: string[];
-  /** dimensionOrder lists every value XDMoD has for the dimension. */
-  dimensionComplete?: boolean;
-  /** The latest day XDMoD holds data for in this realm, when known. */
-  latestDataDay?: string | null;
-  /** The latest day each resource has data for, by name, when known. */
-  resourceDays?: ResourceDays | null;
-  /** Null when the public portal can't open this chart, as with filters. */
-  link: string | null;
-}): ChartPayload {
-  const { params, chartInfo, matchNotes, label, today, hasMore, dimensionOrder, link } = input;
-  const kind = measureKind(params.statistic);
-  const traces = chartInfo.hc_jsonstore?.data ?? [];
-  const requested = { start: params.start_date, end: params.end_date };
+/** The warnings that apply, in the contract's order, worded for ACCESS. */
+function warningsFor(payload: ChartPayload): Warning[] {
+  const out: Warning[] = [];
+  if (payload.realm === "Jobs" && payload.last_period_incomplete) {
+    out.push({
+      code: "waiting-not-counted",
+      text: "Jobs still waiting aren't counted, and the last few days may be incomplete.",
+    });
+  }
+  if (
+    payload.group_by === "resource" &&
+    (payload.statistic === "total_cpu_hours" || payload.statistic === "avg_cpu_hours")
+  ) {
+    out.push({
+      code: "not-comparable-across-resources",
+      text:
+        "CPU hours don't allow for each resource's compute power per core, so they aren't " +
+        "comparable across resources. ACE measures are.",
+    });
+  }
+  if (payload.statistic.startsWith("avg_")) {
+    out.push({
+      code: "mean-of-jobs",
+      text: "This is an average per job, so a few long jobs can pull it up.",
+    });
+  }
+  return out;
+}
+
+/** Builds the payload from XDMoD's already-fetched, already-trimmed answers, by rules/README.md. */
+export function buildFromInput(input: BuilderInput): ChartPayload {
+  const { request, label, today, dimension_order: dimensionOrder } = input;
+  const kind = measureKind(request.statistic);
+  const requested = { start: request.start_date, end: request.end_date };
+  const unitOfMeasure = STATISTICS[request.statistic]?.unit;
+  const hasMore = input.has_more;
 
   const payload: ChartPayload = {
     version: 1,
-    realm: params.realm,
-    statistic: params.statistic,
-    group_by: params.group_by,
-    dataset_type: params.dataset_type,
+    realm: request.realm,
+    statistic: request.statistic,
+    group_by: request.group_by,
+    dataset_type: request.dataset_type,
     requested,
     counted: { ...requested },
     last_period_incomplete: false,
     measure: {
       label,
-      description: stripLabel(plainDescription(chartInfo.description ?? ""), label),
+      description: stripLabel(plainDescription(input.description), label),
       kind,
       missing: kind === "total" ? "zero" : "gap",
+      ...(unitOfMeasure ? { unit: unitOfMeasure } : {}),
     },
-    dimension: { name: params.group_by, ordered: ORDERED_DIMENSIONS.has(params.group_by) },
-    filters: { notes: matchNotes },
+    dimension: { name: request.group_by, ordered: ORDERED_DIMENSIONS.has(request.group_by) },
+    filters: { notes: request.filters_notes },
     data_through: null,
     data_through_precision: null,
     last_data_period_partial: false,
     has_more: hasMore,
-    others_count: input.othersCount === undefined ? (hasMore ? null : 0) : input.othersCount,
+    others_count: input.others_count === undefined ? (hasMore ? null : 0) : input.others_count,
     ranked_by: "value",
-    offset: params.offset ?? 0,
-    link,
+    offset: request.offset,
+    link: input.link,
     source: "XDMoD",
     retrieved: today,
   };
+  if (input.time_zone) payload.time_basis = { zone: input.time_zone };
+  if (input.instance) payload.instance = input.instance;
 
-  if (params.dataset_type === "timeseries") {
-    const unit = effectiveUnit(params.aggregation_unit, params.start_date, params.end_date);
-    const starts = periodStarts(unit, params.start_date, params.end_date);
+  if (request.dataset_type === "timeseries") {
+    const unit = effectiveUnit(request.unit, request.start_date, request.end_date);
+    const starts = periodStarts(unit, request.start_date, request.end_date);
     if (starts.length === 0) {
-      throw new Error(`No periods between ${params.start_date} and ${params.end_date}`);
+      throw new Error(`No periods between ${request.start_date} and ${request.end_date}`);
     }
     const grid = new Set(starts);
     payload.unit = unit;
-    payload.series = traces
-      .filter((t) => t.name && !t.name.toLowerCase().includes("gap connector"))
-      .map((t) => {
-        const byStart = new Map<string, number>();
-        for (const p of timeseriesPoints(t)) {
-          if (!grid.has(p.start) || byStart.has(p.start)) {
-            throw new Error(`XDMoD periods don't match the ${unit} grid`);
-          }
-          byStart.set(p.start, p.value);
-        }
-        return {
-          name: stripRank(t.name as string),
-          points: starts.map((start) => ({ start, value: byStart.get(start) ?? null })),
-        };
-      });
+    payload.series = (input.series ?? []).map((s) => {
+      for (const start of Object.keys(s.values)) {
+        if (!grid.has(start)) throw new Error(`XDMoD periods don't match the ${unit} grid`);
+      }
+      return {
+        name: stripRank(s.name),
+        points: starts.map((start) => ({ start, value: s.values[start] ?? null })),
+      };
+    });
     for (const start of starts) {
       if (payload.series.some((sr) => sr.points.find((pt) => pt.start === start)?.value != null)) {
         payload.data_through = start;
       }
     }
     payload.counted = { start: starts[0], end: periodEnd(unit, starts[starts.length - 1]) };
-    const probe = input.latestDataDay;
+    const probe = input.latest_data_day;
     let fromProbe = false;
     // The series' own last period wins. The realm-wide day only sharpens it
     // when it falls inside that same period.
     if (
       probe &&
-      payload.data_through !== null &&
+      payload.data_through != null &&
       probe >= payload.data_through &&
       probe <= periodEnd(unit, periodStartOf(unit, payload.data_through))
     ) {
       payload.data_through = probe;
       fromProbe = true;
     }
-    if (payload.data_through !== null) {
+    if (payload.data_through != null) {
       payload.data_through_precision = unit === "Day" || fromProbe ? "day" : "period";
       const own = periodStartOf(unit, payload.data_through);
       const laterEmpty = starts[starts.length - 1] > own;
@@ -475,27 +325,23 @@ export function buildChartPayload(input: {
       payload.last_data_period_partial = laterEmpty || cutShort;
     }
     payload.last_period_incomplete = payload.counted.end >= today;
-    markEarlySeries(payload, unit, kind, resourceDaysFor(params, input.resourceDays));
+    markEarlySeries(payload, unit, kind, resourceDaysFor(request.group_by, input.resource_days));
   } else {
-    const trace = traces[0];
-    const xs = trace?.x ?? [];
-    const ys = trace?.y ?? [];
-    let categories: NonNullable<ChartPayload["categories"]> = xs.map((x, i) => ({
-      name: String(x),
-      value: typeof ys[i] === "number" ? (ys[i] as number) : null,
+    let categories: NonNullable<ChartPayload["categories"]> = (input.categories ?? []).map((c) => ({
+      name: stripRank(c.name),
+      value: c.value,
     }));
-    categories = categories.map((c) => ({ ...c, name: stripRank(c.name) }));
     if (dimensionOrder && dimensionOrder.length > 0 && payload.dimension.ordered) {
       // XDMoD leaves out a bucket with no jobs. Of a count or total, that
       // bucket is 0, so it is shown, but only when every bucket came back and
       // none was filtered or paged away.
       const fill =
-        input.dimensionComplete &&
+        input.dimension_complete &&
         kind === "total" &&
         categories.length > 0 &&
         !hasMore &&
-        payload.offset === 0 &&
-        params.filters?.[params.group_by] === undefined;
+        request.offset === 0 &&
+        !request.dimension_filtered;
       if (fill) {
         const have = new Set(categories.map((c) => c.name));
         for (const name of dimensionOrder) {
@@ -515,12 +361,12 @@ export function buildChartPayload(input: {
     // An aggregate has no periods to read the end of data from, so the realm's
     // latest data day says whether XDMoD's data reaches the end asked for.
     payload.last_period_incomplete = requested.end.slice(0, 10) >= today;
-    const probe = input.latestDataDay;
+    const probe = input.latest_data_day;
     if (probe && probe < requested.end.slice(0, 10)) {
       payload.data_through = probe;
       payload.data_through_precision = "day";
     }
-    const probed = resourceDaysFor(params, input.resourceDays);
+    const probed = resourceDaysFor(request.group_by, input.resource_days);
     if (probed) {
       const end = payload.data_through ?? requested.end.slice(0, 10);
       for (const c of categories) {
@@ -532,15 +378,21 @@ export function buildChartPayload(input: {
       }
     }
   }
+  payload.warnings = warningsFor(payload);
   return payload;
+}
+
+/** The existing hc_jsonstore entry point: the adapter, then the shared builder. */
+export function buildChartPayload(input: Parameters<typeof toBuilderInput>[0]): ChartPayload {
+  return buildFromInput(toBuilderInput(input));
 }
 
 /** Per-resource days apply only when the chart's series or bars are resources. */
 function resourceDaysFor(
-  params: ChartDataParams,
+  groupBy: string,
   probed: ResourceDays | null | undefined
 ): ResourceDays | null | undefined {
-  return params.group_by === "resource" ? probed : undefined;
+  return groupBy === "resource" ? probed : undefined;
 }
 
 /**
@@ -559,7 +411,7 @@ function markEarlySeries(
   kind: MeasureKind,
   probed: ResourceDays | null | undefined
 ): void {
-  if (payload.data_through === null) return;
+  if (payload.data_through == null) return;
   const chartPeriod = periodStartOf(unit, payload.data_through);
   const chartEnd =
     payload.data_through_precision === "day" ? payload.data_through : periodEnd(unit, chartPeriod);

@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { createRequire } from "module";
+import { MAX_SERIES } from "@connectci/xdmod-charts";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../../package.json");
@@ -91,7 +92,7 @@ function getText(result: { content: any[] }): string {
 }
 
 // Import the server class (after mocks are in place)
-import type { ChartPayload } from "../chart-payload.js";
+import type { ChartPayload } from "@connectci/xdmod-charts";
 
 const { XDMoDMetricsServer } = await import("../index.js");
 
@@ -336,7 +337,7 @@ describe("XDMoDMetricsServer", () => {
       const text = getText(result);
       expect(text).toContain("gpu_time");
       expect(text).toContain("GPU Hours: Total");
-      expect(text).toContain("avg_percent_gpu_usage");
+      expect(text).toContain("avg_su");
     });
 
     test("should return error for unknown realm", async () => {
@@ -1296,6 +1297,19 @@ describe("XDMoDMetricsServer", () => {
         expect(result.content[0].text).not.toContain("- D ");
       });
 
+      test("a timeseries asked for 10 series gets MAX_SERIES, and others_count counts the rest", async () => {
+        // XDMoD sends the one series past the limit and folds the other 37 into Others.
+        const names = Array.from({ length: MAX_SERIES + 1 }, (_, i) => `S${i}`);
+        mockFetch.mockResolvedValueOnce(respond([...names.map((n) => trace(n)), trace("All 37 Others")]));
+        const result = await run({ limit: 10 });
+
+        expect(sentBody().get("limit")).toBe(String(MAX_SERIES + 1));
+        const chart = result.structuredContent!.chart;
+        expect(chart.series).toHaveLength(MAX_SERIES);
+        expect(chart.has_more).toBe(true);
+        expect(chart.others_count).toBe(38);
+      });
+
       test("has_more is false when no extra series came back", async () => {
         mockFetch.mockResolvedValueOnce(respond([trace("A"), trace("B"), trace("C")]));
         const result = await run({ limit: 3 });
@@ -1788,6 +1802,129 @@ describe("XDMoDMetricsServer", () => {
           },
         });
         expect(sentBody().get("aggregation_unit")).toBe("Quarter");
+      });
+    });
+
+    describe("an average with nothing counted (D8-3155 M9)", () => {
+      // Midnight Eastern on Aug 1, Sep 1 and Oct 1 2026, as XDMoD sends them.
+      const monthStarts = [1785556800000, 1788235200000, 1790827200000];
+      const charts = (traces: unknown[]) => mockResponse({ success: true, data: [{ description: "Wait", hc_jsonstore: { data: traces } }] });
+      /** Answers each get_charts request by its statistic, as XDMoD would. */
+      const route = (byStatistic: Record<string, unknown[] | Error>) =>
+        mockFetch.mockImplementation(async (_url: string, init: { body: URLSearchParams }) => {
+          const body = init.body;
+          if (body.get("operation") !== "get_charts") return mockResponse({ success: true, totalCount: 0, data: [] });
+          const answer = byStatistic[body.get("statistic") ?? ""];
+          if (answer instanceof Error) throw answer;
+          return charts(answer ?? []);
+        });
+      const ask = (extra: Record<string, unknown> = {}) =>
+        server["handleToolCall"]({
+          method: "tools/call",
+          params: {
+            name: "get_chart_data",
+            arguments: {
+              realm: "Jobs",
+              group_by: "resource",
+              statistic: "avg_waitduration_hours",
+              start_date: "2026-08-01",
+              end_date: "2026-10-31",
+              dataset_type: "timeseries",
+              aggregation_unit: "Month",
+              ...extra,
+            },
+          },
+        }) as Promise<{ content: { text: string }[]; structuredContent?: { chart: ChartPayload } }>;
+      const chartBodies = () =>
+        mockFetch.mock.calls.map((c) => c[1].body as URLSearchParams).filter((b) => b.get("operation") === "get_charts");
+
+      beforeEach(() => {
+        mockFetch.mockReset();
+      });
+
+      test("a period whose denominator is 0 is a gap in the chart and the text, and a real 0 stays", async () => {
+        route({
+          avg_waitduration_hours: [
+            { name: "Delta", x: monthStarts, y: [2.5, 0, 1] },
+            { name: "Expanse", x: monthStarts, y: [0, 3, 0] },
+          ],
+          started_job_count: [
+            { name: "Delta", x: monthStarts, y: [10, 0, 4] },
+            { name: "Expanse", x: monthStarts, y: [6, 2, 0] },
+          ],
+        });
+        const result = await ask();
+        const values = Object.fromEntries(result.structuredContent!.chart.series!.map((s) => [s.name, s.points.map((p) => p.value)]));
+        expect(values).toEqual({ Delta: [2.5, null, 1], Expanse: [0, 3, null] });
+        const text = result.content[0].text;
+        expect(text).toContain("- Delta (2 data points)");
+        expect(text).not.toMatch(/Delta[\s\S]*2026-09-01: 0\.0000[\s\S]*Expanse/);
+        expect(text).toContain("  - 2026-08-01: 0.0000\n");
+      });
+
+      test("the denominator is asked for with the same filters, range, unit, limit and offset", async () => {
+        route({
+          avg_waitduration_hours: [{ name: "Delta", x: monthStarts, y: [2.5, 0, 1] }],
+          started_job_count: [{ name: "Delta", x: monthStarts, y: [10, 0, 4] }],
+        });
+        server["resolveFilters"] = async () => ({ resolved: { resource: "5" }, notes: ["Resource: Delta"], unmatched: [], label: "Delta" });
+        await ask({ filters: { resource: "Delta" }, limit: 3, offset: 1 });
+        const [main, counted, ...more] = chartBodies();
+        expect(more).toHaveLength(0);
+        expect(counted.get("statistic")).toBe("started_job_count");
+        const same = (b: URLSearchParams) => {
+          const copy = new URLSearchParams(b);
+          copy.delete("statistic");
+          return [...copy.entries()].sort();
+        };
+        expect(same(counted)).toEqual(same(main));
+        expect(counted.get("resource_filter")).toBe("5");
+        expect(counted.get("public_user")).toBe("true");
+      });
+
+      test("an aggregate whose denominator is 0 has no value, and the text says so", async () => {
+        route({
+          avg_waitduration_hours: [{ name: "x", x: ["1. Delta", "2. Expanse", "3. Anvil"], y: [1.5, 0, 0] }],
+          started_job_count: [{ name: "x", x: ["1. Anvil", "2. Delta", "3. Expanse"], y: [7, 5, 0] }],
+        });
+        const result = await ask({ dataset_type: "aggregate", aggregation_unit: undefined });
+        const bars = result.structuredContent!.chart.categories!.map((c) => [c.name, c.value]);
+        expect(bars).toEqual([["Delta", 1.5], ["Expanse", null], ["Anvil", 0]]);
+        expect(result.content[0].text).toContain("- 2. Expanse: no value (nothing was counted)\n");
+        expect(result.content[0].text).toContain("- 3. Anvil: 0.0000\n");
+      });
+
+      test("a group the denominator answer doesn't name keeps XDMoD's value", async () => {
+        route({
+          avg_waitduration_hours: [{ name: "x", x: ["Delta", "Expanse"], y: [1.5, 0] }],
+          started_job_count: [{ name: "x", x: ["Delta"], y: [5] }],
+        });
+        const result = await ask({ dataset_type: "aggregate", aggregation_unit: undefined });
+        expect(result.structuredContent!.chart.categories!.map((c) => c.value)).toEqual([1.5, 0]);
+      });
+
+      test("a failed denominator request keeps today's values and the answer", async () => {
+        route({
+          avg_waitduration_hours: [{ name: "Delta", x: monthStarts, y: [2.5, 0, 1] }],
+          started_job_count: new Error("socket hang up"),
+        });
+        const warn = vi.spyOn(server["logger"], "warn").mockImplementation(() => {});
+        const result = await ask();
+        expect(result.structuredContent!.chart.series![0].points.map((p) => p.value)).toEqual([2.5, 0, 1]);
+        expect(warn).toHaveBeenCalledTimes(1);
+      });
+
+      test("a total, or an average with no known denominator, makes no second request", async () => {
+        route({
+          total_cpu_hours: [{ name: "Delta", x: monthStarts, y: [2.5, 0, 1] }],
+          avg_su: [{ name: "Delta", x: monthStarts, y: [2.5, 0, 1] }],
+        });
+        await ask({ statistic: "total_cpu_hours" });
+        expect(chartBodies()).toHaveLength(1);
+        mockFetch.mockClear();
+        const result = await ask({ statistic: "avg_su" });
+        expect(chartBodies()).toHaveLength(1);
+        expect(result.structuredContent?.chart.series![0].points.map((p) => p.value)).toEqual([2.5, 0, 1]);
       });
     });
 

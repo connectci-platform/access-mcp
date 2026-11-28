@@ -10,6 +10,7 @@ import {
   type ToolWithAccess,
 } from "@access-mcp/shared";
 import { createRequire } from "module";
+import { MAX_SERIES, type ChartPayload } from "@connectci/xdmod-charts";
 import {
   aggregateDataNote,
   buildChartPayload,
@@ -18,12 +19,16 @@ import {
   partialPeriodNote,
   effectiveUnit,
   ORDERED_DIMENSIONS,
+} from "./chart-payload.js";
+import {
+  isGapConnector,
   timeseriesPoints,
+  denominatorOf,
+  gapUncounted,
   type ChartDataParams,
   type ChartInfo,
-  type ChartPayload,
   type ResourceDays,
-} from "./chart-payload.js";
+} from "./chart-input.js";
 
 export { timeseriesPoints };
 const require = createRequire(import.meta.url);
@@ -426,8 +431,6 @@ function matchItems(
 
 const MATCH_RANK: Record<MatchKind, number> = { exact: 0, word: 1, substring: 2 };
 
-const isGapConnector = (name: string) => name.toLowerCase().includes("gap connector");
-
 /** The answer when a filter value names nothing XDMoD has. */
 function noMatchText(
   realm: string,
@@ -781,8 +784,7 @@ export class XDMoDMetricsServer extends BaseAccessServer {
             },
             limit: {
               type: "number",
-              description: "Maximum number of data series to return (default: 10)",
-              default: 10,
+              description: `Maximum number of data series or bars to return. For a timeseries the default and the maximum are ${MAX_SERIES}, one per chart color; for an aggregate the default is 10.`,
             },
             offset: {
               type: "number",
@@ -1015,22 +1017,26 @@ export class XDMoDMetricsServer extends BaseAccessServer {
     // console.log(`[XDMoD] Tool called: ${name}`, args);
 
     switch (name) {
-      case "get_chart_data":
+      case "get_chart_data": {
+        const datasetType = (args.dataset_type as string) || "timeseries";
+        const limit = (args.limit as number) || 10;
         return await this.getChartData({
           realm: args.realm as string,
           group_by: args.group_by as string,
           statistic: args.statistic as string,
           start_date: args.start_date as string,
           end_date: args.end_date as string,
-          dataset_type: (args.dataset_type as string) || "timeseries",
+          dataset_type: datasetType,
           display_type: (args.display_type as string) || "line",
           combine_type: (args.combine_type as string) || "side",
-          limit: (args.limit as number) || 10,
+          // A chart has one colour per series, so a timeseries stops at the palette's size.
+          limit: datasetType === "timeseries" ? Math.min(limit, MAX_SERIES) : limit,
           offset: (args.offset as number) || 0,
           log_scale: (args.log_scale as string) || "n",
           aggregation_unit: args.aggregation_unit as string | undefined,
           filters: args.filters as Record<string, string | string[]> | undefined,
         });
+      }
 
       case "get_chart_image":
         return await this.getChartImage({
@@ -1134,6 +1140,10 @@ export class XDMoDMetricsServer extends BaseAccessServer {
         headers: this.getHeaders(),
         body: urlParams,
       });
+      // An average's denominator, asked for beside it with the very same
+      // request but the statistic, so its filters are never wider.
+      const counted = denominatorOf(params.realm, params.statistic);
+      const countsRequest = counted ? this.denominatorChart(urlParams, counted) : Promise.resolve(null);
       // Started beside the chart request, so they add no time of their own.
       // Neither rejects: each falls back to undefined or null.
       const dimensionOrder = ORDERED_DIMENSIONS.has(params.group_by)
@@ -1166,7 +1176,12 @@ export class XDMoDMetricsServer extends BaseAccessServer {
       let probeFailed = false;
       const filtered = hasFilters(params);
       if (data.data && data.data.length > 0) {
-        ({ chartInfo, hasMore, othersCount } = this.trimToLimit(data.data[0] as ChartInfo, params));
+        // A period or group the denominator counted nothing in is a gap, not XDMoD's 0.
+        const counts = await countsRequest;
+        const raw = counts
+          ? gapUncounted(data.data[0] as ChartInfo, counts, params.dataset_type === "timeseries")
+          : (data.data[0] as ChartInfo);
+        ({ chartInfo, hasMore, othersCount } = this.trimToLimit(raw, params));
         // XDMoD names a group_by none chart "ACCESS" even when it is filtered.
         if (params.group_by === "none" && filterMatch?.label) {
           chartInfo = relabelWhole(
@@ -1228,6 +1243,8 @@ export class XDMoDMetricsServer extends BaseAccessServer {
               const value = trace.y[i];
               if (typeof value === "number") {
                 resultText += `- ${label}: ${value.toFixed(4)}\n`;
+              } else if (value === null && counted) {
+                resultText += `- ${label}: no value (nothing was counted)\n`;
               } else {
                 resultText += `- ${label}: ${value}\n`;
               }
@@ -1312,6 +1329,32 @@ export class XDMoDMetricsServer extends BaseAccessServer {
       throw new Error(
         `Failed to fetch chart data: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+  }
+
+  /**
+   * The denominator's chart for an average, from the average's own request
+   * with only the statistic changed. Null, with a warning, when it fails:
+   * the average then keeps XDMoD's values, as before.
+   */
+  private async denominatorChart(request: URLSearchParams, statistic: string): Promise<ChartInfo | null> {
+    const body = new URLSearchParams(request);
+    body.set("statistic", statistic);
+    try {
+      const response = await fetch(`${this.baseURL}/controllers/user_interface.php`, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body,
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.success === false) throw new Error(`HTTP ${response.status}`);
+      return (data.data?.[0] as ChartInfo | undefined) ?? { hc_jsonstore: { data: [] } };
+    } catch (error) {
+      this.logger.warn("XDMoD denominator request failed; the average keeps XDMoD's values", {
+        statistic,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
     }
   }
 
