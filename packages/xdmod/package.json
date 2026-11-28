@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@access-mcp/shared": "^0.10.0",
-    "@connectci/xdmod-charts": "^0.2.0"
+    "@connectci/xdmod-charts": "^0.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
