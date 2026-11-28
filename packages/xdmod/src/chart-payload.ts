@@ -271,7 +271,7 @@ export function buildFromInput(input: BuilderInput): ChartPayload {
     data_through_precision: null,
     last_data_period_partial: false,
     has_more: hasMore,
-    others_count: input.others_count ?? (hasMore ? null : 0),
+    others_count: input.others_count === undefined ? (hasMore ? null : 0) : input.others_count,
     ranked_by: "value",
     offset: request.offset,
     link: input.link,

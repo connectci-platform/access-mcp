@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
+import type { BuilderInput } from "@connectci/xdmod-charts";
 import {
   aggregateDataNote,
   buildChartPayload,
+  buildFromInput,
   earlyEndNote,
   offsetNote,
   effectiveUnit,
@@ -11,7 +13,7 @@ import {
   periodStarts,
   plainDescription,
 } from "../chart-payload.js";
-import type { ChartDataParams } from "../chart-input.js";
+import { toBuilderInput, type ChartDataParams } from "../chart-input.js";
 
 const ms = (date: string) => Date.parse(`${date}T05:00:00Z`);
 
@@ -538,6 +540,32 @@ describe("others_count", () => {
     expect(build({}).others_count).toBe(0);
     expect(build({ hasMore: true }).others_count).toBeNull();
     expect(build({ hasMore: true, othersCount: 38 }).others_count).toBe(38);
+  });
+
+  const builderInput = (hasMore: boolean) =>
+    toBuilderInput({
+      params: base,
+      chartInfo: { description: "Jobs run", hc_jsonstore: { data: [] } },
+      matchNotes: [],
+      label: "Number of Jobs Ended",
+      today: "2026-11-09",
+      hasMore,
+      link: "https://xdmod.example/chart",
+    });
+
+  it("buildFromInput copies a null others_count as given, even when nothing more exists", () => {
+    const input = { ...builderInput(false), others_count: null };
+    expect(input.has_more).toBe(false);
+    expect(buildFromInput(input).others_count).toBeNull();
+  });
+
+  it("buildFromInput derives others_count only when the input leaves it absent", () => {
+    // The type requires others_count; a pre-contract producer may omit it.
+    const { others_count: _none, ...absent } = builderInput(false);
+    expect(buildFromInput(absent as BuilderInput).others_count).toBe(0);
+
+    const { others_count: _more, ...absentMore } = builderInput(true);
+    expect(buildFromInput(absentMore as BuilderInput).others_count).toBeNull();
   });
 });
 
