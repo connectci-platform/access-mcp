@@ -101,6 +101,7 @@ const timeseries = (o: Record<string, unknown>) => ({
 
 /** The same for an aggregate: counted equals requested, no unit. */
 const aggregate = (o: Record<string, unknown>) => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to omit from `rest`
   const { unit: _unit, ...rest } = timeseries({
     counted: { start: "2026-08-01", end: "2026-11-08" },
     last_period_incomplete: false,

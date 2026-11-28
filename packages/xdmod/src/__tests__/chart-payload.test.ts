@@ -561,9 +561,11 @@ describe("others_count", () => {
 
   it("buildFromInput derives others_count only when the input leaves it absent", () => {
     // The type requires others_count; a pre-contract producer may omit it.
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to omit from the rest
     const { others_count: _none, ...absent } = builderInput(false);
     expect(buildFromInput(absent as BuilderInput).others_count).toBe(0);
 
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to omit from the rest
     const { others_count: _more, ...absentMore } = builderInput(true);
     expect(buildFromInput(absentMore as BuilderInput).others_count).toBeNull();
   });
