@@ -23,6 +23,8 @@ import {
 import {
   isGapConnector,
   timeseriesPoints,
+  denominatorOf,
+  gapUncounted,
   type ChartDataParams,
   type ChartInfo,
   type ResourceDays,
@@ -1138,6 +1140,10 @@ export class XDMoDMetricsServer extends BaseAccessServer {
         headers: this.getHeaders(),
         body: urlParams,
       });
+      // An average's denominator, asked for beside it with the very same
+      // request but the statistic, so its filters are never wider.
+      const counted = denominatorOf(params.realm, params.statistic);
+      const countsRequest = counted ? this.denominatorChart(urlParams, counted) : Promise.resolve(null);
       // Started beside the chart request, so they add no time of their own.
       // Neither rejects: each falls back to undefined or null.
       const dimensionOrder = ORDERED_DIMENSIONS.has(params.group_by)
@@ -1170,7 +1176,12 @@ export class XDMoDMetricsServer extends BaseAccessServer {
       let probeFailed = false;
       const filtered = hasFilters(params);
       if (data.data && data.data.length > 0) {
-        ({ chartInfo, hasMore, othersCount } = this.trimToLimit(data.data[0] as ChartInfo, params));
+        // A period or group the denominator counted nothing in is a gap, not XDMoD's 0.
+        const counts = await countsRequest;
+        const raw = counts
+          ? gapUncounted(data.data[0] as ChartInfo, counts, params.dataset_type === "timeseries")
+          : (data.data[0] as ChartInfo);
+        ({ chartInfo, hasMore, othersCount } = this.trimToLimit(raw, params));
         // XDMoD names a group_by none chart "ACCESS" even when it is filtered.
         if (params.group_by === "none" && filterMatch?.label) {
           chartInfo = relabelWhole(
@@ -1232,6 +1243,8 @@ export class XDMoDMetricsServer extends BaseAccessServer {
               const value = trace.y[i];
               if (typeof value === "number") {
                 resultText += `- ${label}: ${value.toFixed(4)}\n`;
+              } else if (value === null && counted) {
+                resultText += `- ${label}: no value (nothing was counted)\n`;
               } else {
                 resultText += `- ${label}: ${value}\n`;
               }
@@ -1316,6 +1329,32 @@ export class XDMoDMetricsServer extends BaseAccessServer {
       throw new Error(
         `Failed to fetch chart data: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+  }
+
+  /**
+   * The denominator's chart for an average, from the average's own request
+   * with only the statistic changed. Null, with a warning, when it fails:
+   * the average then keeps XDMoD's values, as before.
+   */
+  private async denominatorChart(request: URLSearchParams, statistic: string): Promise<ChartInfo | null> {
+    const body = new URLSearchParams(request);
+    body.set("statistic", statistic);
+    try {
+      const response = await fetch(`${this.baseURL}/controllers/user_interface.php`, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body,
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.success === false) throw new Error(`HTTP ${response.status}`);
+      return (data.data?.[0] as ChartInfo | undefined) ?? { hc_jsonstore: { data: [] } };
+    } catch (error) {
+      this.logger.warn("XDMoD denominator request failed; the average keeps XDMoD's values", {
+        statistic,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
     }
   }
 

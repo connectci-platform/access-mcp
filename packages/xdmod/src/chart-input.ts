@@ -36,6 +36,78 @@ const UNITS: readonly string[] = ["Day", "Month", "Quarter", "Year"];
 export const isGapConnector = (name: string) => name.toLowerCase().includes("gap connector");
 
 /**
+ * Each average's per-period denominator, by realm: the statistic that counts
+ * what it divides by. Source: XDMoD 11's statistic definitions,
+ * /etc/xdmod/datawarehouse.d/ref/Jobs-statistics.json, where each average is
+ * COALESCE(SUM(x) / SUM(<denominator>), 0), so a period with nothing to
+ * average comes back as 0 and only the denominator tells it from a real 0.
+ * The same map as xdmod-mcp's DENOMINATORS (src/xdmod_mcp/chart_input.py).
+ * An average not listed keeps XDMoD's values as sent.
+ */
+export const DENOMINATORS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  Jobs: {
+    avg_waitduration_hours: "started_job_count",
+    avg_wallduration_hours: "running_job_count",
+    avg_cpu_hours: "running_job_count",
+    avg_gpu_hours: "running_job_count",
+    avg_node_hours: "running_job_count",
+    avg_processors: "running_job_count",
+    avg_gpus: "running_job_count",
+    avg_job_size_weighted_by_cpu_hours: "total_cpu_hours",
+    avg_job_size_weighted_by_gpu_hours: "total_gpu_hours",
+  },
+};
+
+export const denominatorOf = (realm: string, statistic: string): string | undefined =>
+  DENOMINATORS[realm]?.[statistic];
+
+const RANK = /^[0-9]+\.\s+/;
+const unranked = (name: unknown) => String(name ?? "").replace(RANK, "");
+
+/**
+ * The average's chart with a null wherever its denominator, fetched with the
+ * same request, counted nothing: a period of a timeseries, or a group of an
+ * aggregate. Names are matched without XDMoD's rank prefixes, since the
+ * denominator is ranked by its own values. A group the denominator's answer
+ * doesn't name keeps its value; within a named timeseries, a period it has no
+ * value for counted nothing.
+ */
+export function gapUncounted(average: ChartInfo, counts: ChartInfo, timeseries: boolean): ChartInfo {
+  const store = average.hc_jsonstore;
+  const traces = store?.data;
+  const countTraces = counts.hc_jsonstore?.data ?? [];
+  if (!store || !traces) return average;
+  if (timeseries) {
+    const byName = new Map<string, Map<string, unknown>>();
+    for (const t of countTraces) {
+      if (!t.name || isGapConnector(t.name)) continue;
+      const xs = t.x ?? [];
+      const ys = t.y ?? [];
+      byName.set(unranked(t.name), new Map(xs.map((x, i) => [xToDate(x, i), ys[i]])));
+    }
+    const data = traces.map((t) => {
+      const count = t.name ? byName.get(unranked(t.name)) : undefined;
+      if (!count || !t.y) return t;
+      const xs = t.x ?? [];
+      const y = t.y.map((v, i) => (typeof v === "number" && !(Number(count.get(xToDate(xs[i], i)) ?? 0) > 0) ? null : v));
+      return { ...t, y };
+    });
+    return { ...average, hc_jsonstore: { ...store, data } };
+  }
+  const trace = traces[0];
+  const countTrace = countTraces[0];
+  if (!trace?.x || !trace.y || !countTrace?.x) return average;
+  const countYs = countTrace.y ?? [];
+  const byName = new Map(countTrace.x.map((x, i) => [unranked(x), countYs[i]]));
+  const y = trace.y.map((v, i) => {
+    const name = unranked(trace.x![i]);
+    if (typeof v !== "number" || !byName.has(name)) return v;
+    return Number(byName.get(name) ?? 0) > 0 ? v : null;
+  });
+  return { ...average, hc_jsonstore: { ...store, data: [{ ...trace, y }, ...traces.slice(1)] } };
+}
+
+/**
  * Pairs a timeseries trace's period starts with its values, dropping gaps.
  * XDMoD sends each start as epoch milliseconds at local midnight on the
  * US East Coast, so the UTC date is the period's calendar date.

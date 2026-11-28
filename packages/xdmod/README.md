@@ -78,6 +78,8 @@ Basic job accounting and resource usage metrics:
 - `total_ace` - ACCESS Credit Equivalents Charged
 - `utilization` - ACCESS CPU Utilization
 
+XDMoD reports a Jobs average as 0 for a period or group with nothing to average, such as a month with no job starts for the average wait. For the averages with a known denominator (wait, wall, CPU, node and GPU hours per job, job size, and the job sizes weighted by CPU or GPU hours), `get_chart_data` also fetches the denominator with the same request and shows those periods and groups as no value rather than 0.
+
 ### SUPREMM Realm
 Detailed performance analytics and system metrics:
 - `gpu_time` - GPU Hours: Total
