@@ -149,6 +149,18 @@ describe("toBuilderInput", () => {
     expect(adapt({ hasMore: true }).others_count).toBeNull();
   });
 
+  it("throws when a series has two values for one period", () => {
+    expect(() =>
+      adapt({
+        chartInfo: {
+          hc_jsonstore: {
+            data: [{ name: "A", x: [ms("2026-08-01"), ms("2026-08-01")], y: [1, 2] }],
+          },
+        },
+      })
+    ).toThrow(/two values for 2026-08-01 in A/);
+  });
+
   it("sends a unit only when one was asked for", () => {
     expect(adapt({ params: { aggregation_unit: undefined } }).request.unit).toBeUndefined();
     expect(adapt({ params: { aggregation_unit: "Auto" } }).request.unit).toBeUndefined();

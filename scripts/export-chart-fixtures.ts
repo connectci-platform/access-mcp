@@ -2,7 +2,7 @@
  * Writes the shared builder fixtures (xdmod-charts/fixtures/*.json) from access-mcp's
  * buildChartPayload test cases.
  *
- *   node scripts/export-chart-fixtures.ts [fixtures dir, default ../xdmod-charts/fixtures next to this checkout]
+ *   node scripts/export-chart-fixtures.ts <fixtures dir, e.g. ../xdmod-charts/fixtures>
  *
  * Only each case's input is converted, by toBuilderInput. The expected payload is
  * written out here by hand from rules/README.md, taken from what the test case pins,
@@ -10,8 +10,7 @@
  * nothing. The names are synthetic or public ACCESS resource names.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { toBuilderInput } from "../packages/xdmod/src/chart-input.ts";
 import type { ChartDataParams } from "../packages/xdmod/src/chart-input.ts";
 
@@ -19,10 +18,12 @@ type Args = Parameters<typeof toBuilderInput>[0];
 type Trace = { name?: string; x?: unknown[]; y?: unknown[] };
 type Points = Record<string, unknown>[];
 
-const out = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  process.argv[2] ?? "../../xdmod-charts/fixtures"
-);
+const target = process.argv[2];
+if (!target) {
+  console.error("usage: node scripts/export-chart-fixtures.ts <fixtures dir>");
+  process.exit(1);
+}
+const out = resolve(target);
 
 const ms = (date: string) => Date.parse(`${date}T05:00:00Z`);
 const LINK = "https://xdmod.example/chart";

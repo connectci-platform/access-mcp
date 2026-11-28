@@ -16,8 +16,7 @@ COPY packages/${PACKAGE} ./packages/${PACKAGE}
 
 # better-sqlite3 (used by the auth service) is a native module — the Alpine
 # builder needs a toolchain to compile it. Build-only; not copied to production.
-# git installs @connectci/xdmod-charts, which is pinned to a git tag.
-RUN apk add --no-cache python3 make g++ git
+RUN apk add --no-cache python3 make g++
 
 # Install all dependencies (including dev dependencies for building)
 RUN npm ci

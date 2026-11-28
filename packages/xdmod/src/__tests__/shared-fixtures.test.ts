@@ -23,9 +23,10 @@ describe("shared fixtures", () => {
     expect(fixtures.length).toBeGreaterThan(0);
   });
 
-  it("every shared fixture for ts builds to its expected payload", () => {
-    for (const { f, fx } of fixtures) {
-      expect(comparable(buildFromInput(fx.input)), f).toEqual(comparable(fx.expected));
+  it.each(fixtures.map(({ f, fx }) => [f, fx] as const))(
+    "every shared fixture for ts builds to its expected payload: %s",
+    (_name, fx) => {
+      expect(comparable(buildFromInput(fx.input))).toEqual(comparable(fx.expected));
     }
-  });
+  );
 });

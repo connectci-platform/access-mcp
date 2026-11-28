@@ -782,8 +782,7 @@ export class XDMoDMetricsServer extends BaseAccessServer {
             },
             limit: {
               type: "number",
-              description: `Maximum number of data series to return (default: 10). A timeseries returns at most ${MAX_SERIES}, one per chart color.`,
-              default: 10,
+              description: `Maximum number of data series or bars to return. For a timeseries the default and the maximum are ${MAX_SERIES}, one per chart color; for an aggregate the default is 10.`,
             },
             offset: {
               type: "number",

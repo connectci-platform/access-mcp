@@ -64,9 +64,11 @@ function xToDate(x: unknown, i: number): string {
 /**
  * The hc_jsonstore adapter: turns XDMoD's chart (epoch-millisecond period
  * starts, rank-prefixed names, gap-connector traces) into the shared
- * BuilderInput. `chartInfo` has been through trimToLimit, which applied the
- * limit and worked out `hasMore` and `othersCount`; this drops gap connectors
- * and series with no values as well, in case a chart arrives untrimmed.
+ * BuilderInput. `chartInfo` must already have been through trimToLimit (in
+ * index.ts, which the text output also needs), which applied the limit and
+ * worked out `hasMore` and `othersCount`; this does not apply the limit. It
+ * does drop gap connectors and series with no values, so a raw chart without
+ * a limit also converts.
  */
 export function toBuilderInput(input: {
   params: ChartDataParams;
